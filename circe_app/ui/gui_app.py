@@ -51,6 +51,7 @@ class CIRCEGuiApp(tk.Tk):
         self._is_transcribing = False
         self._mic_meter_job: str | None = None
         self.awaiting_next_node = False
+        self._sim_session_active = False
         self.last_spoken_feedback = ""
 
         self.container = tk.Frame(self, bg=BG)
@@ -332,6 +333,8 @@ class CIRCEGuiApp(tk.Tk):
 
     def _complete_login(self, user: User) -> None:
         self.current_user = user
+        self._sim_session_active = False
+        self.awaiting_next_node = False
         self.login_status_label.config(text="")
         self.register_status_label.config(text="")
         self.login_username_var.set("")
@@ -346,6 +349,8 @@ class CIRCEGuiApp(tk.Tk):
 
     def _handle_logout(self) -> None:
         self._persist_progress()
+        self._sim_session_active = False
+        self.awaiting_next_node = False
         self.orchestrator.tts.stop()
         self.current_user = None
         self.progress_dropdown = None
@@ -444,12 +449,24 @@ class CIRCEGuiApp(tk.Tk):
             )
         return ("No iniciado", SOFT, MUTED, "Aún sin empezar")
 
+    @staticmethod
+    def _level_action_button_spec(is_done: bool, in_progress: bool) -> tuple[str, str, str, str]:
+        """Devuelve (texto, bg, active_bg, fg) del botón de acción de cada tarjeta de nivel."""
+        if in_progress:
+            return ("CONTINUAR NIVEL", YELLOW, YELLOW_DARK, "#10202B")
+        if is_done:
+            return ("REPETIR NIVEL", GREEN, GREEN_DARK, "#10202B")
+        return ("JUGAR NIVEL", GREEN, GREEN_DARK, "#10202B")
+
     def _persist_progress(self) -> None:
         """Guarda en la base de datos local el avance actual (score, XP, vidas, nodo activo)."""
-        if self.current_user is None:
+        if self.current_user is None or not self._sim_session_active:
+            return
+        session = self.orchestrator.session
+        if not session.node_results and not session.scenario_completed and session.attempts == 0:
             return
         try:
-            self.progress_store.save_progress(self.current_user.id, self.orchestrator.session)
+            self.progress_store.save_progress(self.current_user.id, session)
         except Exception:
             pass
 
@@ -682,6 +699,10 @@ class CIRCEGuiApp(tk.Tk):
                 GREEN if lvl.level_number == 1 else PURPLE
             )
             icon_bg = GREEN if is_done else "#FFF3CF" if in_progress else "#EDE8FF"
+            btn_text, btn_bg, btn_active_bg, btn_fg = self._level_action_button_spec(
+                is_done=is_done,
+                in_progress=in_progress,
+            )
 
             card = tk.Frame(
                 levels_container,
@@ -691,7 +712,7 @@ class CIRCEGuiApp(tk.Tk):
                 highlightbackground=border_color,
                 highlightthickness=2,
                 padx=14,
-                pady=10,
+                pady=8,
             )
             card.pack(fill="x", pady=5)
 
@@ -706,6 +727,23 @@ class CIRCEGuiApp(tk.Tk):
                 font=("Segoe UI Emoji", 20),
             ).pack(expand=True)
 
+            # Empacar el botón derecho antes de info_box para que nunca se oculte ni recorte
+            # cuando la tarjeta muestra el estado ("En progreso" / "Completado").
+            tk.Button(
+                card,
+                text=btn_text,
+                bg=btn_bg,
+                fg=btn_fg,
+                activebackground=btn_active_bg,
+                activeforeground=btn_fg,
+                bd=0,
+                font=("Nunito", 10, "bold"),
+                width=16,
+                height=2,
+                cursor="hand2",
+                command=lambda lid=lvl.id: self.start_level(lid),
+            ).pack(side="right", padx=(8, 4))
+
             info_box = tk.Frame(card, bg=WHITE)
             info_box.pack(side="left", fill="x", expand=True, padx=14)
 
@@ -716,7 +754,7 @@ class CIRCEGuiApp(tk.Tk):
                 text=lvl.title,
                 bg=WHITE,
                 fg=TEXT,
-                font=("Nunito", 14, "bold"),
+                font=("Nunito", 13, "bold"),
             ).pack(side="left")
             tk.Label(
                 header_row,
@@ -726,11 +764,14 @@ class CIRCEGuiApp(tk.Tk):
                 font=("Nunito", 9, "bold"),
                 padx=8,
                 pady=2,
-            ).pack(side="left", padx=10)
+            ).pack(side="left", padx=8)
+
             if is_done or in_progress:
                 icon_prefix = "✓ " if is_done else "▸ "
+                status_row = tk.Frame(info_box, bg=WHITE)
+                status_row.pack(fill="x", pady=(3, 1))
                 tk.Label(
-                    header_row,
+                    status_row,
                     text=f"{icon_prefix}{status_text} ({detail})",
                     bg=status_bg,
                     fg=status_fg,
@@ -739,7 +780,7 @@ class CIRCEGuiApp(tk.Tk):
                     pady=2,
                 ).pack(side="left")
 
-            tk.Label(
+            desc_label = tk.Label(
                 info_box,
                 text=f"{lvl.subtitle} — {lvl.description}",
                 bg=WHITE,
@@ -747,22 +788,13 @@ class CIRCEGuiApp(tk.Tk):
                 font=("Nunito", 10, "bold"),
                 anchor="w",
                 justify="left",
-                wraplength=610,
-            ).pack(anchor="w", pady=(2, 0))
-
-            tk.Button(
-                card,
-                text="JUGAR NIVEL",
-                bg=GREEN,
-                fg="#10202B",
-                activebackground=GREEN_DARK,
-                activeforeground="#10202B",
-                bd=0,
-                font=("Nunito", 11, "bold"),
-                width=13,
-                height=2,
-                command=lambda lid=lvl.id: self.start_level(lid),
-            ).pack(side="right", padx=8)
+                wraplength=500,
+            )
+            desc_label.pack(anchor="w", fill="x", pady=(2, 0))
+            desc_label.bind(
+                "<Configure>",
+                lambda event, lbl=desc_label: lbl.config(wraplength=max(260, event.width - 6)),
+            )
 
         return screen
 
@@ -1160,6 +1192,23 @@ class CIRCEGuiApp(tk.Tk):
         self.feedback_frame.pack(fill="x", side="bottom")
         self.feedback_frame.pack_propagate(False)
 
+        self.next_button = tk.Button(
+            self.feedback_frame,
+            text="Siguiente nivel ➔",
+            bg=YELLOW,
+            fg="#3B2A00",
+            activebackground=YELLOW_DARK,
+            activeforeground="#3B2A00",
+            bd=0,
+            font=("Nunito", 13, "bold"),
+            command=self.on_continue_clicked,
+            width=18,
+            height=2,
+            state="disabled",
+            cursor="hand2",
+        )
+        self.next_button.pack(side="right", padx=22, pady=20)
+
         self.left_fb = tk.Frame(self.feedback_frame, bg=SOFT)
         self.left_fb.pack(side="left", fill="both", expand=True, padx=22, pady=12)
 
@@ -1199,22 +1248,6 @@ class CIRCEGuiApp(tk.Tk):
             anchor="w",
         )
         self.feedback_text.pack(anchor="w", pady=4)
-
-        self.next_button = tk.Button(
-            self.feedback_frame,
-            text="Siguiente nivel ➔",
-            bg=YELLOW,
-            fg="#3B2A00",
-            activebackground=YELLOW_DARK,
-            activeforeground="#3B2A00",
-            bd=0,
-            font=("Nunito", 13, "bold"),
-            command=self.on_continue_clicked,
-            width=18,
-            height=2,
-            state="disabled",
-        )
-        self.next_button.pack(side="right", padx=22, pady=20)
 
         return screen
 
@@ -1364,14 +1397,20 @@ class CIRCEGuiApp(tk.Tk):
     # =========================================================================
     def start_level(self, level_id: str) -> None:
         self.orchestrator.select_level(level_id)
+        self.awaiting_next_node = False
         if self.current_user is not None:
             saved = self.progress_store.load_progress(self.current_user.id, level_id)
             if saved is not None and not saved.scenario_completed:
                 self.orchestrator.load_session(saved)
-        self.awaiting_next_node = False
+                if saved.active_node in saved.node_results:
+                    self.awaiting_next_node = True
+        self._sim_session_active = True
         self.show_screen("sim")
 
     def _return_to_start(self) -> None:
+        self._persist_progress()
+        self._sim_session_active = False
+        self.awaiting_next_node = False
         self._cancel_mic_meter()
         self.orchestrator.tts.stop()
         if self.orchestrator.stt.is_recording:
@@ -1389,7 +1428,9 @@ class CIRCEGuiApp(tk.Tk):
         self.screens[name].pack(fill="both", expand=True)
         self.current_screen = name
         if name == "sim":
-            self.refresh_scene(speak_instructions=True)
+            self.refresh_scene(speak_instructions=not self.awaiting_next_node)
+            if self.awaiting_next_node:
+                self._restore_saved_evaluation()
         elif name == "results":
             self.populate_results_screen()
 
@@ -1532,11 +1573,68 @@ class CIRCEGuiApp(tk.Tk):
                 title_fg=TEXT,
                 body_fg=MUTED,
             )
-            self.next_button.config(state="disabled")
+            self.next_button.config(text="Siguiente nivel ➔", state="disabled")
             self.evaluate_button.config(state="normal")
 
         if speak_instructions and self.orchestrator.config.auto_speak_instructions:
             self.orchestrator.speak_current_instructions(blocking=False)
+
+    def _restore_saved_evaluation(self) -> None:
+        """Restaura la evaluación guardada del nodo activo y habilita el botón para avanzar."""
+        node = self.orchestrator.get_active_node()
+        record = self.orchestrator.session.node_results.get(node.id)
+        if not record:
+            return
+
+        evaluation = record.get("content", {})
+        verdict = evaluation.get("verdict", "partial")
+        xp_gained = evaluation.get("xp_gained", 0)
+        reason = evaluation.get("reason", "")
+        recommended = evaluation.get("recommended_action", "")
+        engine_used = evaluation.get("engine_used", "IA Local")
+
+        if verdict == "correct":
+            bg_c, bd_c, tfg, bfg = "#DDF7E8", GREEN, "#146B3A", "#10202B"
+            title = f"✓ ¡Decisión Correcta! · +{xp_gained} XP"
+        elif verdict == "partial":
+            bg_c, bd_c, tfg, bfg = "#FFF3CF", "#FFD968", "#7A4E00", "#6B4A12"
+            title = f"◔ Respuesta Parcial · +{xp_gained} XP"
+        else:
+            bg_c, bd_c, tfg, bfg = RED_LIGHT, RED, RED_DARK, RED_DARK
+            title = "✗ Decisión Riesgosa o Incorrecta · -1 Vida"
+
+        verdict_es = {
+            "correct": "correcta",
+            "partial": "parcialmente correcta",
+            "wrong": "incorrecta",
+        }.get(verdict, "parcialmente correcta")
+        self.last_spoken_feedback = (
+            f"Tu decisión en el {node.title} fue {verdict_es}. {reason} {recommended}"
+        )
+
+        self.engine_badge.config(text=f"Evaluado por: {engine_used}")
+        self.answer_box.delete("1.0", "end")
+        saved_answer = record.get("student_text", "")
+        if saved_answer:
+            self.answer_box.insert("1.0", saved_answer)
+        self.voice_status_label.config(
+            text="✓ Evaluación guardada · Continúa al siguiente paso",
+            bg="#DDF7E8",
+            fg="#146B3A",
+        )
+        self._set_feedback_banner(
+            bg_color=bg_c,
+            border_color=bd_c,
+            title_text=title,
+            body_text=f"{reason}  Recomendación: {recommended}",
+            title_fg=tfg,
+            body_fg=bfg,
+        )
+        self.evaluate_button.config(state="disabled")
+        if node.next_node:
+            self.next_button.config(text=f"Ir al Nivel {node.level_number + 1} ➔", state="normal")
+        else:
+            self.next_button.config(text="Ver Resultados ➔", state="normal")
 
     def _set_feedback_banner(
         self,
@@ -1820,10 +1918,11 @@ class CIRCEGuiApp(tk.Tk):
     def on_continue_clicked(self) -> None:
         self.awaiting_next_node = False
         has_more = self.orchestrator.advance_to_next_node()
+        self._persist_progress()
         if has_more:
             self.refresh_scene(speak_instructions=True)
         else:
-            self._persist_progress()
+            self._sim_session_active = False
             self.show_screen("results")
 
     # =========================================================================

@@ -63,7 +63,8 @@ AIAGENT/
    ```
 2. **Ejecutar la Interfaz Gráfica Interactiva (Recomendado)**:
    ```bash
-   python run_gui.py
+   
+   
    # o también:
    python main.py --gui
    ```

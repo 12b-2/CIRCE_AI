@@ -64,9 +64,15 @@ class CIRCEOrchestrator:
 
     def load_session(self, session: SessionState) -> None:
         """Restaura una sesión previamente guardada (nodo activo, score, XP, vidas, etc.)."""
+        if self.engine.level_scenario.id != session.level_id:
+            self.engine.select_level(session.level_id)
         self.session = session
         self.current_node = session.active_node
         self.engine.advance(session.active_node)
+        self.history = sorted(
+            session.node_results.values(),
+            key=lambda r: r.get("level_number", 0),
+        )
 
     def get_active_node(self) -> ScenarioNode:
         return self.engine.level_scenario.nodes[self.current_node]
